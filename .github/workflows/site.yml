@@ -1,0 +1,77 @@
+name: Site
+
+# Fast path for portfolio content. A change under site/ only republishes the
+# pages and restarts test-web; it does not run the full Deploy (Helm upgrades,
+# CrowdSec steps, OWASP ZAP). Changes to the nginx config in manifests/ still
+# go through Validate and Deploy.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'site/**'
+  push:
+    branches:
+      - main
+    paths:
+      - 'site/**'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  site:
+    name: ${{ github.event_name == 'push' && 'Publish site' || 'Check site' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check size
+        run: |
+          # A ConfigMap holds at most 1 MiB, and images are stored base64-encoded
+          # (about 4/3 of their size). Keep a margin.
+          size=$(cat site/* | base64 -w0 | wc -c)
+          echo "site/ is about $size bytes once encoded"
+          test "$size" -lt 950000
+          # --from-file=site/ skips subfolders, so anything in one would never be published.
+          if find site -mindepth 1 -type d | grep -q .; then
+            echo "::error::site/ must be flat: subfolders are not published"; exit 1
+          fi
+
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Get GKE credentials
+        uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ secrets.GKE_CLUSTER_NAME }}
+          location: ${{ secrets.GKE_CLUSTER_LOCATION }}
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - name: Dry-run the ConfigMap
+        if: github.event_name == 'pull_request'
+        run: |
+          kubectl create configmap site-content --namespace default \
+            --from-file=site/ --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts --field-manager=site-publish --dry-run=server -f -
+
+      - name: Publish and restart
+        if: github.event_name == 'push'
+        run: |
+          kubectl create configmap site-content --namespace default \
+            --from-file=site/ --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts --field-manager=site-publish -f -
+          kubectl rollout restart deployment/test-web -n default
+          kubectl rollout status deployment/test-web -n default --timeout=120s
+
+      - name: Check the live site
+        if: github.event_name == 'push'
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' https://YOUR_DOMAIN/)
+          echo "Live site returned $code"
+          test "$code" = 200

@@ -1,0 +1,112 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: crowdsec-lapi
+  namespace: crowdsec
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: crowdsec-lapi
+  template:
+    metadata:
+      labels:
+        app: crowdsec-lapi
+    spec:
+      containers:
+      - name: crowdsec-lapi
+        image: crowdsecurity/crowdsec:v1.8.2
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          if [ ! -f /etc/crowdsec/config.yaml ]; then
+            cp -a /staging/etc/crowdsec/. /etc/crowdsec/
+            sed -i 's|#credentials_path: /etc/crowdsec/online_api_credentials.yaml|      credentials_path: /etc/crowdsec/online_api_credentials.yaml|' /etc/crowdsec/config.yaml
+            cscli machines add crowdsec-agent -p "${AGENT_PASSWORD}" --force
+            cscli capi register
+            cscli console enroll ${ENROLLMENT_KEY}
+          else
+            cscli machines add crowdsec-agent -p "${AGENT_PASSWORD}" --force
+          fi
+          mkdir -p /var/lib/crowdsec/data
+          touch /var/lib/crowdsec/data/crowdsec.db
+          crowdsec
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+        env:
+        - name: ENROLLMENT_KEY
+          valueFrom:
+            secretKeyRef:
+              name: crowdsec-secrets
+              key: enrollment-key
+        - name: AGENT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: crowdsec-secrets
+              key: agent-password
+        ports:
+        - containerPort: 8080
+        volumeMounts:
+        - name: lapi-data
+          mountPath: /var/lib/crowdsec/data
+        - name: lapi-config
+          mountPath: /etc/crowdsec
+        - name: tmp
+          mountPath: /tmp
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+      volumes:
+      - name: lapi-data
+        persistentVolumeClaim:
+          claimName: crowdsec-lapi-data
+      - name: lapi-config
+        persistentVolumeClaim:
+          claimName: crowdsec-lapi-config
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: crowdsec-lapi-data
+  namespace: crowdsec
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: standard-rwo
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: crowdsec-lapi-config
+  namespace: crowdsec
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: standard-rwo
+  resources:
+    requests:
+      storage: 100Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: crowdsec-lapi
+  namespace: crowdsec
+spec:
+  selector:
+    app: crowdsec-lapi
+  ports:
+  - port: 8080
+    targetPort: 8080

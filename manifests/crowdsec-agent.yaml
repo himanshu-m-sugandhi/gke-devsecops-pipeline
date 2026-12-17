@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: crowdsec-agent
+  namespace: crowdsec
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: crowdsec-agent
+  template:
+    metadata:
+      labels:
+        app: crowdsec-agent
+    spec:
+      containers:
+      - name: crowdsec-agent
+        image: crowdsecurity/crowdsec:v1.8.2
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          cp -a /staging/etc/crowdsec/. /etc/crowdsec/
+          mkdir -p /var/lib/crowdsec/data
+          cat > /etc/crowdsec/local_api_credentials.yaml << CREDS
+          url: http://crowdsec-lapi.crowdsec.svc.cluster.local:8080
+          login: crowdsec-agent
+          password: "${AGENT_PASSWORD}"
+          CREDS
+          cscli hub update
+          cscli datasources install crowdsecurity/loki --force
+          cscli collections install \
+            crowdsecurity/linux \
+            crowdsecurity/nginx \
+            crowdsecurity/http-cve \
+            crowdsecurity/base-http-scenarios \
+            crowdsecurity/whitelist-good-actors --force
+          # Items already bundled in the image are skipped by "install", so their
+          # data files (CDN / SEO-bot allowlists, GeoIP) never get downloaded.
+          cscli hub upgrade --force
+          crowdsec -no-api
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+        env:
+        - name: AGENT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: crowdsec-secrets
+              key: agent-password
+        volumeMounts:
+        - name: acquis-config
+          mountPath: /etc/crowdsec/acquis.yaml
+          subPath: acquis.yaml
+        - name: crowdsec-config
+          mountPath: /etc/crowdsec
+        - name: crowdsec-data
+          mountPath: /var/lib/crowdsec/data
+        - name: tmp
+          mountPath: /tmp
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+      volumes:
+      - name: acquis-config
+        configMap:
+          name: crowdsec-acquis
+      - name: crowdsec-config
+        emptyDir: {}
+      - name: crowdsec-data
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}

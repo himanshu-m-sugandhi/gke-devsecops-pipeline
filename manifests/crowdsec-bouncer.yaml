@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: crowdsec-bouncer
+  namespace: crowdsec
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: crowdsec-bouncer
+  template:
+    metadata:
+      labels:
+        app: crowdsec-bouncer
+    spec:
+      containers:
+      - name: bouncer
+        image: fbonalair/traefik-crowdsec-bouncer:latest
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+        env:
+        - name: CROWDSEC_BOUNCER_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: crowdsec-secrets
+              key: bouncer-api-key
+        - name: CROWDSEC_AGENT_HOST
+          value: "crowdsec-lapi.crowdsec.svc.cluster.local:8080"
+        - name: GIN_MODE
+          value: release
+        - name: TRUSTED_PROXIES
+          # Only in-cluster hops (NGINX, cloudflared) may supply X-Forwarded-For;
+          # the first address outside this range is the real client.
+          value: "10.4.0.0/14"
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /api/v1/healthz
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: crowdsec-bouncer
+  namespace: crowdsec
+spec:
+  selector:
+    app: crowdsec-bouncer
+  ports:
+  - port: 8080
+    targetPort: 8080
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: crowdsec-bouncer-pdb
+  namespace: crowdsec
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: crowdsec-bouncer

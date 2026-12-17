@@ -1,0 +1,30 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+!example.tfvars
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+*.tfplan
+
+# Secrets and credentials
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.json
+kubeconfig*
+*.kubeconfig
+
+# Backups and editor files
+*.bak
+*.bak-*
+*.swp
+.DS_Store

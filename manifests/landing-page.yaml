@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: test-web
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: test-web
+  template:
+    metadata:
+      labels:
+        app: test-web
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:alpine
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+        ports:
+        - containerPort: 80
+        resources:
+          requests:
+            cpu: 25m
+            memory: 32Mi
+          limits:
+            cpu: 100m
+            memory: 64Mi
+        # A new pod must serve the home page before it replaces the old one,
+        # so a broken config or missing content never takes the site down.
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 2
+          periodSeconds: 10
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: cache
+          mountPath: /var/cache/nginx
+        - name: run
+          mountPath: /var/run
+        # Portfolio pages, from ConfigMap site-content (built from site/ by the Deploy workflow).
+        - name: site-content
+          mountPath: /usr/share/nginx/html
+          readOnly: true
+        # Server config with security headers, from manifests/site-nginx-conf.yaml.
+        - name: nginx-conf
+          mountPath: /etc/nginx/conf.d
+          readOnly: true
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: cache
+        emptyDir: {}
+      - name: run
+        emptyDir: {}
+      - name: site-content
+        configMap:
+          name: site-content
+      - name: nginx-conf
+        configMap:
+          name: site-nginx-conf
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: test-web
+  namespace: default
+spec:
+  selector:
+    app: test-web
+  ports:
+  - port: 80
+    targetPort: 80

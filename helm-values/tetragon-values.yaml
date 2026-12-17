@@ -1,0 +1,9 @@
+# Tetragon (eBPF runtime security) — chart cilium/tetragon, release "tetragon"
+# in kube-system. Installed by hand with helm, backfilled into git as is.
+# Runs as a DaemonSet (one agent per node) plus the tetragon-operator,
+# which installs the TracingPolicy CRDs.
+tetragon:
+  # Add the process credentials (uid, gid, capabilities) to events.
+  enableProcessCred: true
+  # Add the process namespaces (pid, net, mnt...) to events.
+  enableProcessNs: true

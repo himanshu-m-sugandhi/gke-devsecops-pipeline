@@ -1,0 +1,222 @@
+name: Deploy
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'manifests/**'
+      - 'helm-values/**'
+      - '.github/workflows/**'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Deploy to GKE
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check required secrets
+        env:
+          AGENT_PASSWORD: ${{ secrets.CROWDSEC_AGENT_PASSWORD }}
+        run: |
+          # Fail before touching the cluster: without it CrowdSec detection stops.
+          if [ ${#AGENT_PASSWORD} -lt 24 ]; then
+            echo "::error::Secret CROWDSEC_AGENT_PASSWORD is missing or shorter than 24 characters"
+            exit 1
+          fi
+
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Get GKE credentials
+        uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ secrets.GKE_CLUSTER_NAME }}
+          location: ${{ secrets.GKE_CLUSTER_LOCATION }}
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - name: Add Helm repos
+        run: |
+          helm repo add grafana https://grafana.github.io/helm-charts
+          helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+          helm repo add cilium https://helm.cilium.io
+          helm repo update
+
+      - name: Publish website content
+        run: |
+          # The portfolio pages in site/ become ConfigMap site-content, which test-web serves.
+          kubectl create configmap site-content --namespace default \
+            --from-file=site/ --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts --field-manager=site-publish -f -
+
+      - name: Create secrets
+        id: secrets
+        env:
+          AGENT_PASSWORD: ${{ secrets.CROWDSEC_AGENT_PASSWORD }}
+        run: |
+          # Secrets go in before the manifests, so pods never start without them.
+          kubectl apply -f manifests/namespaces.yaml
+
+          kubectl create secret generic grafana-admin \
+            --namespace monitoring \
+            --from-literal=admin-user=admin \
+            --from-literal=admin-password="${{ secrets.GRAFANA_ADMIN_PASSWORD }}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          out=$(kubectl create secret generic cloudflared-secret \
+            --namespace default \
+            --from-literal=tunnel-token="${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}" \
+            --dry-run=client -o yaml | kubectl apply -f -)
+          echo "$out"
+          # cloudflared reads the token only at startup: restart it when the token changes.
+          if echo "$out" | grep -qE "configured|created"; then
+            kubectl rollout restart deployment/cloudflared -n default
+            kubectl rollout status deployment/cloudflared -n default --timeout=120s
+          fi
+
+          out=$(kubectl create secret generic crowdsec-secrets \
+            --namespace crowdsec \
+            --from-literal=enrollment-key="${{ secrets.CROWDSEC_ENROLLMENT_KEY }}" \
+            --from-literal=bouncer-api-key="${{ secrets.CROWDSEC_BOUNCER_KEY }}" \
+            --from-literal=agent-password="$AGENT_PASSWORD" \
+            --dry-run=client -o yaml | kubectl apply -f -)
+          echo "$out"
+          if echo "$out" | grep -qE "configured|created"; then
+            echo "crowdsec_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Apply manifests
+        run: |
+          kubectl apply -R -f manifests/
+          # The agent reads acquis.yaml only at startup.
+          kubectl rollout restart deployment/crowdsec-agent -n crowdsec
+          # test-web reads its pages and nginx config only at startup.
+          kubectl rollout restart deployment/test-web -n default
+
+      - name: Restart CrowdSec after a credential change
+        if: steps.secrets.outputs.crowdsec_changed == 'true'
+        run: |
+          # The LAPI re-registers the agent with the new password at startup;
+          # the agent must start after that to log in with it.
+          kubectl rollout restart deployment/crowdsec-lapi -n crowdsec
+          kubectl rollout status deployment/crowdsec-lapi -n crowdsec --timeout=180s
+          kubectl rollout restart deployment/crowdsec-agent -n crowdsec
+          kubectl rollout status deployment/crowdsec-agent -n crowdsec --timeout=300s
+
+      - name: Deploy NGINX Ingress Controller
+        run: |
+          helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+            --namespace ingress-nginx --create-namespace \
+            --values helm-values/nginx-ingress-values.yaml \
+            --wait --timeout 5m
+
+      - name: Deploy Loki
+        run: |
+          helm upgrade --install loki grafana/loki \
+            --namespace monitoring \
+            --values helm-values/loki-values.yaml \
+            --wait --timeout 5m
+
+      - name: Deploy Promtail
+        run: |
+          helm upgrade --install promtail grafana/promtail \
+            --namespace monitoring \
+            --values helm-values/promtail-values.yaml \
+            --wait --timeout 5m
+
+      - name: Deploy Grafana
+        run: |
+          helm upgrade --install grafana grafana/grafana \
+            --namespace monitoring \
+            --values helm-values/grafana-values.yaml \
+            --wait --timeout 5m
+
+      - name: Deploy Tetragon
+        run: |
+          # Pinned: a new chart version should come in through a PR.
+          helm upgrade --install tetragon cilium/tetragon \
+            --namespace kube-system \
+            --version 1.7.0 \
+            --values helm-values/tetragon-values.yaml \
+            --wait --timeout 5m
+
+      - name: Wait for CrowdSec LAPI
+        run: |
+          kubectl wait --for=condition=available --timeout=120s \
+            deployment/crowdsec-lapi -n crowdsec
+
+      - name: Register bouncer key with LAPI
+        run: |
+          kubectl exec -n crowdsec \
+            $(kubectl get pods -n crowdsec -l app=crowdsec-lapi \
+              -o jsonpath='{.items[0].metadata.name}') \
+            -- cscli bouncers add nginx-bouncer \
+               --key "${{ secrets.CROWDSEC_BOUNCER_KEY }}" 2>/dev/null || true
+
+      - name: Remove retired resources
+        run: |
+          # Leftovers that kubectl apply / helm no longer manage. Safe to re-run.
+          kubectl delete configmap crowdsec-nginx-raw -n crowdsec --ignore-not-found
+          kubectl delete service grafana-proxy -n default --ignore-not-found
+          # From an earlier Loki install in simple-scalable mode.
+          kubectl delete deployment loki-gateway loki-read -n monitoring --ignore-not-found
+          kubectl delete statefulset loki-backend loki-write -n monitoring --ignore-not-found
+          kubectl delete configmap loki-gateway -n monitoring --ignore-not-found
+          kubectl delete service -n monitoring --ignore-not-found \
+            loki-backend loki-backend-headless loki-chunks-cache loki-gateway \
+            loki-query-scheduler-discovery loki-read loki-read-headless \
+            loki-results-cache loki-write loki-write-headless
+
+      - name: Check scan target is reachable
+        id: target
+        run: |
+          # ZAP exits 3 and writes no report when it cannot reach the target,
+          # e.g. when the Cloudflare tunnel hostname has no DNS record.
+          if curl -sS -o /dev/null --max-time 20 --retry 3 --retry-delay 5 https://YOUR_DOMAIN/; then
+            echo "reachable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "reachable=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::https://YOUR_DOMAIN is unreachable (check the Cloudflare tunnel public hostname / DNS); skipping ZAP scan"
+          fi
+
+      - name: OWASP ZAP Baseline Scan
+        if: steps.target.outputs.reachable == 'true'
+        uses: zaproxy/action-baseline@v0.15.0
+        with:
+          target: 'https://YOUR_DOMAIN'
+          allow_issue_writing: false
+        continue-on-error: true
+
+      - name: Upload ZAP report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-scan-report
+          path: report_html.html
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Verify deployment
+        run: |
+          echo "=== Ingress NGINX ==="
+          kubectl get pods -n ingress-nginx
+          echo "=== Monitoring ==="
+          kubectl get pods -n monitoring
+          echo "=== Tetragon ==="
+          kubectl get pods -n kube-system -l app.kubernetes.io/part-of=tetragon
+          echo "=== CrowdSec ==="
+          kubectl get pods -n crowdsec
+          echo "=== Bouncers ==="
+          kubectl exec -n crowdsec \
+            $(kubectl get pods -n crowdsec -l app=crowdsec-lapi \
+              -o jsonpath='{.items[0].metadata.name}') \
+            -- cscli bouncers list || true

@@ -1,0 +1,29 @@
+config:
+  clients:
+    - url: http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push
+      backoff_config:
+        min_period: 100ms
+        max_period: 10s
+        max_retries: 10
+      batchsize: 1048576
+      batchwait: 1s
+  snippets:
+    pipelineStages:
+      - cri: {}
+      - drop:
+          expression: '.*healthz.*'
+      - drop:
+          expression: '.*readyz.*'
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
+
+tolerations:
+  - operator: Exists
+    effect: NoSchedule
+

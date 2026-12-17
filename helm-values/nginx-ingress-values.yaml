@@ -1,0 +1,23 @@
+controller:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+  config:
+    # Real client IP for the CrowdSec bouncer:
+    # trust X-Forwarded-For only from in-cluster proxies (cloudflared runs in the pod range),
+    # never from internet clients hitting the LoadBalancer directly.
+    use-forwarded-headers: "true"
+    compute-full-forwarded-for: "true"
+    proxy-real-ip-cidr: "10.4.0.0/14"
+    log-format-upstream: '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" "$http_x_forwarded_for"'
+  service:
+    type: LoadBalancer
+    # Keep the original source IP (no SNAT to node IPs) so CrowdSec sees real attackers.
+    externalTrafficPolicy: Local
+    # Reserved as security-lab-ingress-ip (infrastructure/terraform/ingress-ip.tf).
+    loadBalancerIP: YOUR_STATIC_INGRESS_IP  # from: terraform output ingress_ip

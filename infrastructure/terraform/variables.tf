@@ -21,19 +21,6 @@ variable "node_machine_type" {
   default     = "e2-standard-2"
 }
 
-variable "grafana_admin_password" {
-  description = "Grafana admin password"
-  type        = string
-  sensitive   = true
-}
-
-variable "crowdsec_enrollment_key" {
-  description = "CrowdSec console enrollment key from app.crowdsec.net"
-  type        = string
-  sensitive   = true
-  default     = ""
-}
-
 variable "zone" {
   description = "GCP zone for the GKE cluster"
   type        = string

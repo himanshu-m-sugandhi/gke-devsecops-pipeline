@@ -94,6 +94,19 @@ jobs:
             echo "crowdsec_changed=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Deploy Tetragon
+        run: |
+          # Before "Apply manifests": manifests/tracing-policies/ needs the
+          # TracingPolicy CRD, which the Tetragon operator installs.
+          # Pinned: a new chart version should come in through a PR.
+          helm upgrade --install tetragon cilium/tetragon \
+            --namespace kube-system \
+            --version 1.7.0 \
+            --values helm-values/tetragon-values.yaml \
+            --wait --timeout 5m
+          kubectl wait --for=condition=established --timeout=120s \
+            crd/tracingpolicies.cilium.io
+
       - name: Apply manifests
         run: |
           kubectl apply -R -f manifests/
@@ -138,15 +151,6 @@ jobs:
           helm upgrade --install grafana grafana/grafana \
             --namespace monitoring \
             --values helm-values/grafana-values.yaml \
-            --wait --timeout 5m
-
-      - name: Deploy Tetragon
-        run: |
-          # Pinned: a new chart version should come in through a PR.
-          helm upgrade --install tetragon cilium/tetragon \
-            --namespace kube-system \
-            --version 1.7.0 \
-            --values helm-values/tetragon-values.yaml \
             --wait --timeout 5m
 
       - name: Wait for CrowdSec LAPI

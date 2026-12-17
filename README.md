@@ -69,7 +69,8 @@ terraform apply
 terraform output ingress_ip           # copy into helm-values/nginx-ingress-values.yaml
 ```
 
-`terraform.tfvars` holds passwords. It is in `.gitignore`: never commit it.
+`terraform.tfvars` holds your project settings. It is in `.gitignore`: keep it out of git.
+Passwords and keys are not Terraform variables: they are GitHub secrets (Step 5).
 
 ## Step 4: Let GitHub Actions reach your cluster
 
@@ -110,6 +111,20 @@ Push to `main`. The **Deploy** workflow runs when files under `manifests/`,
 5. Runs an OWASP ZAP baseline scan against `https://YOUR_DOMAIN`
 
 Pull requests run **Validate**: a Trivy config scan and server-side dry runs.
+
+## Cleaning up
+
+GKE clusters made with Google provider v5 have deletion protection on by
+default, so `terraform destroy` is refused at first. To remove everything:
+
+1. In `infrastructure/terraform/gke.tf`, add `deletion_protection = false`
+   inside the `google_container_cluster "primary"` block.
+2. Run `terraform apply` (this only changes the setting), then `terraform destroy`.
+3. Delete the Terraform state bucket yourself:
+   `gcloud storage rm --recursive gs://YOUR_TFSTATE_BUCKET`
+4. Delete the tunnel in Cloudflare and the workload identity pool, if you made them.
+
+The Loki log bucket is deleted by `terraform destroy` along with its logs.
 
 ## Running on AWS instead of GCP
 

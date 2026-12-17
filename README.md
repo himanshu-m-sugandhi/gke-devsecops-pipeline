@@ -1,4 +1,4 @@
-# Kubernetes CI/CD Pipeline
+# GKE DevSecOps Pipeline
 
 Infrastructure as code and a CI/CD pipeline that build a small security-monitored
 Kubernetes environment on Google Kubernetes Engine (GKE).
